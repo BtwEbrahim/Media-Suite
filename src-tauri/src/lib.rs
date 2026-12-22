@@ -1,6 +1,8 @@
 pub mod engine;
 pub mod modules;
 
+use engine::runner::{job_cancel, job_list, job_submit, Runner};
+
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -11,7 +13,13 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(Runner::with_default_modules())
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            job_submit,
+            job_cancel,
+            job_list
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
