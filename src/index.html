@@ -2,38 +2,112 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="styles.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Media Suite</title>
-    <script type="module" src="/main.js" defer></script>
+    <link rel="stylesheet" href="styles.css" />
+    <!-- ES module scripts defer automatically until DOM parsing completes -->
+    <script type="module" src="main.js"></script>
   </head>
-
   <body>
-    <main class="container">
-      <h1>Media Suite</h1>
+    <div class="app-layout">
+      <!-- Console Sidebar -->
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-led" aria-hidden="true"></span>
+          <h2>Media Suite</h2>
+        </div>
+        <nav class="nav-list" aria-label="Modules">
+          <button type="button" class="nav-btn active" data-tab="documents">Documents</button>
+          <button type="button" class="nav-btn" data-tab="video">Video</button>
+          <button type="button" class="nav-btn" data-tab="download">Download</button>
+          <button type="button" class="nav-btn" data-tab="archive">Archive</button>
+          <button type="button" class="nav-btn" data-tab="metadata">Metadata</button>
+          <button type="button" class="nav-btn" data-tab="upscale">Upscale</button>
+        </nav>
+      </aside>
 
-      <div class="row">
-        <a href="https://tauri.app" target="_blank">
-          <img src="/assets/tauri.svg" class="logo tauri" alt="Tauri logo" />
-        </a>
-        <a
-          href="https://developer.mozilla.org/en-US/docs/Web/JavaScript"
-          target="_blank"
-        >
-          <img
-            src="/assets/javascript.svg"
-            class="logo vanilla"
-            alt="JavaScript logo"
-          />
-        </a>
-      </div>
-      <p>Click on the Tauri logo to learn more about the framework</p>
+      <!-- Main Console Workspace -->
+      <main class="main-content">
+        <section id="tab-documents" class="tab-panel active">
+          <div class="panel-head">
+            <h1>Documents</h1>
+            <span class="panel-tag">PANDOC // OFFLINE</span>
+          </div>
+          <p class="subtitle">Convert documents offline using absolute paths.</p>
 
-      <form class="row" id="greet-form">
-        <input id="greet-input" placeholder="Enter a name..." />
-        <button type="submit">Greet</button>
-      </form>
-      <p id="greet-msg"></p>
-    </main>
+          <form id="pandoc-form" class="card form-grid">
+            <div class="field">
+              <label for="input-path">Input File Path (Absolute)</label>
+              <input
+                id="input-path"
+                type="text"
+                placeholder="/home/user/docs/notes.md"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="output-path">Output File Path (Absolute)</label>
+              <input
+                id="output-path"
+                type="text"
+                placeholder="/home/user/docs/notes.docx"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="output-format">Target Format ("to")</label>
+              <div class="select-wrap">
+                <select id="output-format" required>
+                  <option value="docx">docx</option>
+                  <option value="html">html</option>
+                  <option value="epub">epub</option>
+                  <option value="markdown">markdown</option>
+                  <option value="odt">odt</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn-primary">Convert</button>
+              <span id="submit-status" class="status-text" role="status"></span>
+            </div>
+          </form>
+        </section>
+
+        <section id="tab-video" class="tab-panel">
+          <div class="panel-head"><h1>Video</h1><span class="panel-tag">BUS 02</span></div>
+          <p class="card placeholder">Coming soon.</p>
+        </section>
+        <section id="tab-download" class="tab-panel">
+          <div class="panel-head"><h1>Download</h1><span class="panel-tag">BUS 03</span></div>
+          <p class="card placeholder">Coming soon.</p>
+        </section>
+        <section id="tab-archive" class="tab-panel">
+          <div class="panel-head"><h1>Archive</h1><span class="panel-tag">BUS 04</span></div>
+          <p class="card placeholder">Coming soon.</p>
+        </section>
+        <section id="tab-metadata" class="tab-panel">
+          <div class="panel-head"><h1>Metadata</h1><span class="panel-tag">BUS 05</span></div>
+          <p class="card placeholder">Coming soon.</p>
+        </section>
+        <section id="tab-upscale" class="tab-panel">
+          <div class="panel-head"><h1>Upscale</h1><span class="panel-tag">BUS 06</span></div>
+          <p class="card placeholder">Coming soon.</p>
+        </section>
+
+        <!-- Tape-Deck Transport Queue -->
+        <section class="jobs-section">
+          <div class="panel-head">
+            <h2>Jobs</h2>
+            <span class="panel-tag">TAPE DECK</span>
+          </div>
+          <div id="jobs-list" class="jobs-list">
+            <p id="jobs-empty" class="empty-state">No jobs yet.</p>
+          </div>
+        </section>
+      </main>
+    </div>
   </body>
 </html>
