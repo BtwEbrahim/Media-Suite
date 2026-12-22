@@ -260,9 +260,28 @@ function setupPandocForm() {
   });
 }
 
+function setupFfmpegForm() {
+  const form = document.getElementById("ffmpeg-form");
+  const statusEl = document.getElementById("ffmpeg-submit-status");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = document.getElementById("ffmpeg-input-path").value.trim();
+    const output = document.getElementById("ffmpeg-output-path").value.trim();
+    statusEl.textContent = "Submitting…";
+    try {
+      await invoke("job_submit", { module: "ffmpeg", action: "convert", params: { input, output, preset: document.getElementById("ffmpeg-preset").value } });
+      statusEl.textContent = "Submitted.";
+    } catch (err) {
+      const e = formatJobError(err);
+      statusEl.textContent = `Error [${e.code}]: ${e.message}`;
+    }
+  });
+}
+
 window.addEventListener("DOMContentLoaded", async () => {
   setupTabs();
   setupPandocForm();
+  setupFfmpegForm();
 
   await listen("job://update", (event) => {
     handleJobUpdate(event.payload);

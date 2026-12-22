@@ -77,9 +77,57 @@
         </section>
 
         <section id="tab-video" class="tab-panel">
-          <div class="panel-head"><h1>Video</h1><span class="panel-tag">BUS 02</span></div>
-          <p class="card placeholder">Coming soon.</p>
+          <div class="panel-head">
+            <h1>Video</h1>
+            <span class="panel-tag">FFMPEG // PRESETS</span>
+          </div>
+          <p class="subtitle">Convert media offline using presets and absolute paths.</p>
+
+          <form id="ffmpeg-form" class="card form-grid">
+            <div class="field">
+              <label for="ffmpeg-input-path">Input Media Path (Absolute)</label>
+              <input
+                id="ffmpeg-input-path"
+                type="text"
+                placeholder="/home/user/videos/clip.m2ts"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="ffmpeg-output-path">Output File Path (Absolute)</label>
+              <input
+                id="ffmpeg-output-path"
+                type="text"
+                placeholder="/home/user/videos/clip.mp4"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="ffmpeg-preset">Preset</label>
+              <div class="select-wrap">
+                <select id="ffmpeg-preset" required>
+                  <option value="mp4_h264">MP4 H.264 (.mp4)</option>
+                  <option value="mp4_h265">MP4 H.265 (.mp4)</option>
+                  <option value="webm_vp9_opus">WebM VP9 + Opus (.webm)</option>
+                  <option value="mkv_remux">MKV Remux -map 0 -c copy (.mkv)</option>
+                  <option value="mkv_flac_audio">MKV Keep Video, Audio to FLAC (.mkv)</option>
+                  <option value="mkv_ffv1_flac">MKV Lossless FFV1 + FLAC (.mkv)</option>
+                  <option value="audio_mp3">Audio Only: MP3 (.mp3)</option>
+                  <option value="audio_flac">Audio Only: FLAC (.flac)</option>
+                  <option value="audio_wav">Audio Only: WAV (.wav)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" class="btn-primary">Convert</button>
+              <span id="ffmpeg-submit-status" class="status-text" role="status"></span>
+            </div>
+          </form>
         </section>
+
         <section id="tab-download" class="tab-panel">
           <div class="panel-head"><h1>Download</h1><span class="panel-tag">BUS 03</span></div>
           <p class="card placeholder">Coming soon.</p>

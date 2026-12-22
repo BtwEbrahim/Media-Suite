@@ -105,6 +105,8 @@ pub struct ParseState {
     pub stdout_lines: VecDeque<String>,
     pub stderr_tail: VecDeque<String>,
     pub last_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
 }
 
 impl ParseState {

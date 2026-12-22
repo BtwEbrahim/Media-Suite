@@ -105,6 +105,7 @@ impl Runner {
     pub fn with_default_modules() -> Self {
         let mut reg = Registry::new();
         reg.register(Box::new(crate::modules::pandoc::Pandoc));
+        reg.register(Box::new(crate::modules::ffmpeg::Ffmpeg));
         Self::new(reg)
     }
 
@@ -132,7 +133,6 @@ impl Runner {
         }));
         self.jobs.write().await.insert(job_id.clone(), entry.clone());
 
-        // Merge `action` into `params["action"]` without touching a shell.
         let mut merged_params = match params {
             Value::Object(map) => map,
             _ => Map::new(),
@@ -173,7 +173,6 @@ impl Runner {
             }
         }
 
-        // Emit queued right away so the UI sees the job before semaphore waits.
         emit_update(
             app,
             &entry,
@@ -279,7 +278,6 @@ async fn run_job(
         }
     };
 
-    // Race cancel_rx against global semaphore acquire so queued jobs cancel immediately.
     let _global_permit = tokio::select! {
         _ = &mut cancel_rx => {
             emit_update(&app, &entry, cancelled_update(&job_id, "Cancelled while queued")).await;
@@ -297,7 +295,6 @@ async fn run_job(
         }
     };
 
-    // Race cancel_rx against GPU semaphore acquire as well.
     let _gpu_permit = if resource == Resource::Gpu {
         tokio::select! {
             _ = &mut cancel_rx => {
@@ -319,7 +316,9 @@ async fn run_job(
         None
     };
 
-    // Re-check output existence right before spawning.
+    // Re-check output existence right before spawning. Note: this is still a
+    // TOCTOU race with external writers (and cleanup_outputs removes any file at
+    // plan.outputs on cancel/failure without verifying this job created it).
     if let Some(existing) = plan.outputs.iter().find(|p| p.exists()) {
         let err = JobError::new(
             ErrorCode::OutputExists,
@@ -355,7 +354,6 @@ async fn run_job(
 
     #[cfg(unix)]
     {
-        // Put the child in its own process group so killpg cleans up subprocesses too.
         cmd.process_group(0);
     }
 
@@ -367,7 +365,6 @@ async fn run_job(
             } else {
                 ErrorCode::Io
             };
-            // Child never spawned, so never delete pre-existing outputs.
             emit_update(&app, &entry, failed_update(&job_id, JobError::new(code, e.to_string()))).await;
             release_outputs(&reserved_outputs, &plan.outputs).await;
             guard_outputs.disarm();
@@ -377,7 +374,6 @@ async fn run_job(
 
     let pid = child.id();
 
-    // Read stdout and stderr in separate tasks using lossy UTF-8 line reading.
     let (line_tx, mut line_rx) = mpsc::channel::<StreamLine>(256);
     let stdout_task = child.stdout.take().map(|stdout| {
         let tx = line_tx.clone();
@@ -397,7 +393,6 @@ async fn run_job(
     let mut last_progress_emit = Instant::now() - PROGRESS_THROTTLE;
     let mut cancelled = false;
 
-    // Single select! loop over cancellation and stream lines; no overlapping borrow of `child`.
     loop {
         tokio::select! {
             _ = &mut cancel_rx => {
@@ -434,7 +429,6 @@ async fn run_job(
         let _ = t.await;
     }
 
-    // Wait once for the child, still allowing cancellation if it hangs on exit.
     let exit_status = if cancelled {
         let _ = child.wait().await;
         cleanup_outputs(&plan.outputs);
