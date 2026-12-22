@@ -33,7 +33,6 @@ function setupTabs() {
         const isTarget = p.id === `tab-${target}`;
         p.classList.remove("active");
         if (isTarget) {
-          // Force reflow so tabFadeIn replays cleanly
           void p.offsetWidth;
           p.classList.add("active");
         }
@@ -42,9 +41,6 @@ function setupTabs() {
   });
 }
 
-/**
- * Format a structured JobError ({code, message, stderr_tail}) or fallback safely.
- */
 function formatJobError(error) {
   if (!error) return null;
   if (typeof error === "object") {
@@ -56,9 +52,6 @@ function formatJobError(error) {
   return { code: "ERR", message: String(error), stderrTail: "" };
 }
 
-/**
- * Render structured error fields into a job row using textContent only.
- */
 function renderJobError(errorEl, rawError) {
   const parsed = formatJobError(rawError);
   errorEl.replaceChildren();
@@ -82,9 +75,6 @@ function renderJobError(errorEl, rawError) {
   errorEl.classList.remove("hidden");
 }
 
-/**
- * Create a tape-deck job channel row using textContent only.
- */
 function createJobRow(jobId) {
   const emptyMsg = document.getElementById("jobs-empty");
   if (emptyMsg) emptyMsg.classList.add("hidden");
@@ -176,9 +166,6 @@ function createJobRow(jobId) {
   return refs;
 }
 
-/**
- * Light VU-meter segments up to `pct` (0..100).
- */
 function updateVuMeter(refs, pct, isCompleted) {
   const litCount = Math.round((pct / 100) * VU_SEGMENTS);
   refs.meterEl.setAttribute("aria-valuenow", String(Math.round(pct)));
@@ -197,9 +184,6 @@ function updateVuMeter(refs, pct, isCompleted) {
   });
 }
 
-/**
- * Update a job row from a 'job://update' event payload.
- */
 function handleJobUpdate(payload) {
   if (!payload || !payload.job_id) return;
   const jobId = String(payload.job_id);
@@ -230,9 +214,6 @@ function handleJobUpdate(payload) {
   refs.cancelBtn.disabled = isTerminal;
 }
 
-/**
- * Handle Pandoc conversion form submission.
- */
 function setupPandocForm() {
   const form = document.getElementById("pandoc-form");
   const statusEl = document.getElementById("submit-status");
@@ -260,20 +241,84 @@ function setupPandocForm() {
   });
 }
 
+function setupPresetFields() {
+  const el = (id) => document.getElementById(`ffmpeg-${id}`);
+  const show = (id, on) => {
+    el(id).closest(".field").style.display = on ? "" : "none";
+  };
+  const videoPresets = ["mp4_h264", "mp4_h265", "webm_vp9_opus", "mkv_ffv1_flac"];
+  const extensions = {
+    mp4_h264: "mp4", mp4_h265: "mp4", webm_vp9_opus: "webm",
+    mkv_remux: "mkv", mkv_flac_audio: "mkv", mkv_ffv1_flac: "mkv",
+    gif_palette: "gif", audio_mp3: "mp3", audio_flac: "flac", audio_wav: "wav",
+  };
+
+  const update = () => {
+    const preset = el("preset").value;
+    const isVideo = videoPresets.includes(preset);
+    if (!isVideo) {
+      el("fps").value = "original";
+      el("aspect").value = "original";
+    }
+    show("fps", isVideo);
+    show("aspect", isVideo);
+    show("aspect-mode", isVideo && el("aspect").value !== "original");
+    ["gif-start", "gif-duration", "gif-fps", "gif-width"].forEach((id) =>
+      show(id, preset === "gif_palette")
+    );
+  };
+
+  el("preset").addEventListener("change", () => {
+    const out = el("output-path");
+    out.value = out.value.replace(/\.[^./]*$/, `.${extensions[el("preset").value]}`);
+    update();
+  });
+  el("aspect").addEventListener("change", update);
+  update();
+}
+
 function setupFfmpegForm() {
   const form = document.getElementById("ffmpeg-form");
   const statusEl = document.getElementById("ffmpeg-submit-status");
+  if (!form || !statusEl) return;
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+
     const input = document.getElementById("ffmpeg-input-path").value.trim();
     const output = document.getElementById("ffmpeg-output-path").value.trim();
+    const preset = document.getElementById("ffmpeg-preset").value;
+    const fps = document.getElementById("ffmpeg-fps").value;
+    const aspect = document.getElementById("ffmpeg-aspect").value;
+    const aspect_mode = document.getElementById("ffmpeg-aspect-mode").value;
+    const gif_start = Number(document.getElementById("ffmpeg-gif-start").value);
+    const gif_duration = Number(document.getElementById("ffmpeg-gif-duration").value);
+    const gif_fps = Number(document.getElementById("ffmpeg-gif-fps").value);
+    const gif_width = Number(document.getElementById("ffmpeg-gif-width").value);
+
     statusEl.textContent = "Submitting…";
+
     try {
-      await invoke("job_submit", { module: "ffmpeg", action: "convert", params: { input, output, preset: document.getElementById("ffmpeg-preset").value } });
+      await invoke("job_submit", {
+        module: "ffmpeg",
+        action: "convert",
+        params: {
+          input,
+          output,
+          preset,
+          fps,
+          aspect,
+          aspect_mode,
+          gif_start,
+          gif_duration,
+          gif_fps,
+          gif_width,
+        },
+      });
       statusEl.textContent = "Submitted.";
     } catch (err) {
-      const e = formatJobError(err);
-      statusEl.textContent = `Error [${e.code}]: ${e.message}`;
+      const parsed = formatJobError(err);
+      statusEl.textContent = `Error [${parsed.code}]: ${parsed.message}`;
     }
   });
 }

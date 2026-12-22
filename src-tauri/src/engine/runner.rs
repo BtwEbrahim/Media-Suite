@@ -390,6 +390,7 @@ async fn run_job(
     drop(line_tx);
 
     let mut state = ParseState::default();
+    state.duration_s = plan.total_hint;
     let mut last_progress_emit = Instant::now() - PROGRESS_THROTTLE;
     let mut cancelled = false;
 
