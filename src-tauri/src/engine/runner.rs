@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -157,10 +157,12 @@ impl Runner {
             }
         };
 
-        // Reserve output paths at submit time to prevent two jobs racing on the same output.
+        // Reserve output paths and newly created directories at submit time.
+        let mut reserve_keys = plan.outputs.clone();
+        reserve_keys.extend(plan.created_dirs.iter().cloned());
         {
             let mut guard = self.reserved_outputs.write().await;
-            if let Some(conflict) = plan.outputs.iter().find(|p| guard.contains(*p)) {
+            if let Some(conflict) = reserve_keys.iter().find(|p| guard.contains(*p)) {
                 let err = JobError::new(
                     ErrorCode::OutputExists,
                     format!("output already reserved by active job: {}", conflict.display()),
@@ -168,8 +170,8 @@ impl Runner {
                 emit_update(app, &entry, failed_update(&job_id, err)).await;
                 return job_id;
             }
-            for path in &plan.outputs {
-                guard.insert(path.clone());
+            for path in reserve_keys {
+                guard.insert(path);
             }
         }
 
@@ -182,6 +184,7 @@ impl Runner {
                 percent: None,
                 message: "Queued".to_string(),
                 eta_s: None,
+                argv: None,
                 result: None,
                 error: None,
             },
@@ -245,6 +248,12 @@ impl Runner {
     }
 }
 
+fn reserve_keys_for_plan(plan: &Plan) -> Vec<PathBuf> {
+    let mut keys = plan.outputs.clone();
+    keys.extend(plan.created_dirs.iter().cloned());
+    keys
+}
+
 async fn run_job(
     app: AppHandle,
     registry: Arc<Registry>,
@@ -258,7 +267,7 @@ async fn run_job(
     mut cancel_rx: oneshot::Receiver<()>,
 ) {
     let mut guard_outputs = ReservedOutputs {
-        paths: plan.outputs.clone(),
+        paths: reserve_keys_for_plan(&plan),
         reserved: reserved_outputs.clone(),
         armed: true,
     };
@@ -272,7 +281,7 @@ async fn run_job(
                 failed_update(&job_id, JobError::new(ErrorCode::BadInput, "module missing")),
             )
             .await;
-            release_outputs(&reserved_outputs, &plan.outputs).await;
+            release_outputs(&reserved_outputs, &guard_outputs.paths).await;
             guard_outputs.disarm();
             return;
         }
@@ -281,14 +290,14 @@ async fn run_job(
     let _global_permit = tokio::select! {
         _ = &mut cancel_rx => {
             emit_update(&app, &entry, cancelled_update(&job_id, "Cancelled while queued")).await;
-            release_outputs(&reserved_outputs, &plan.outputs).await;
+            release_outputs(&reserved_outputs, &guard_outputs.paths).await;
             guard_outputs.disarm();
             return;
         }
         permit = global_slots.acquire() => match permit {
             Ok(p) => p,
             Err(_) => {
-                release_outputs(&reserved_outputs, &plan.outputs).await;
+                release_outputs(&reserved_outputs, &guard_outputs.paths).await;
                 guard_outputs.disarm();
                 return;
             }
@@ -299,14 +308,14 @@ async fn run_job(
         tokio::select! {
             _ = &mut cancel_rx => {
                 emit_update(&app, &entry, cancelled_update(&job_id, "Cancelled while queued for GPU")).await;
-                release_outputs(&reserved_outputs, &plan.outputs).await;
+                release_outputs(&reserved_outputs, &guard_outputs.paths).await;
                 guard_outputs.disarm();
                 return;
             }
             permit = gpu_slot.acquire() => match permit {
                 Ok(p) => Some(p),
                 Err(_) => {
-                    release_outputs(&reserved_outputs, &plan.outputs).await;
+                    release_outputs(&reserved_outputs, &guard_outputs.paths).await;
                     guard_outputs.disarm();
                     return;
                 }
@@ -316,18 +325,41 @@ async fn run_job(
         None
     };
 
-    // Re-check output existence right before spawning. Note: this is still a
-    // TOCTOU race with external writers (and cleanup_outputs removes any file at
-    // plan.outputs on cancel/failure without verifying this job created it).
-    if let Some(existing) = plan.outputs.iter().find(|p| p.exists()) {
-        let err = JobError::new(
-            ErrorCode::OutputExists,
-            format!("output file already exists: {}", existing.display()),
-        );
-        emit_update(&app, &entry, failed_update(&job_id, err)).await;
-        release_outputs(&reserved_outputs, &plan.outputs).await;
-        guard_outputs.disarm();
-        return;
+    // Create any newly requested output folders (fail if already exists).
+    for dir in &plan.created_dirs {
+        if let Err(e) = fs::create_dir(dir) {
+            let code = if e.kind() == ErrorKind::AlreadyExists {
+                ErrorCode::OutputExists
+            } else {
+                ErrorCode::Io
+            };
+            emit_update(
+                &app,
+                &entry,
+                failed_update(
+                    &job_id,
+                    JobError::new(code, format!("failed to create output folder {}: {e}", dir.display())),
+                ),
+            )
+            .await;
+            release_outputs(&reserved_outputs, &guard_outputs.paths).await;
+            guard_outputs.disarm();
+            return;
+        }
+    }
+
+    // Re-check output existence right before spawning for preset mode.
+    if plan.created_dirs.is_empty() {
+        if let Some(existing) = plan.outputs.iter().find(|p| p.exists()) {
+            let err = JobError::new(
+                ErrorCode::OutputExists,
+                format!("output file already exists: {}", existing.display()),
+            );
+            emit_update(&app, &entry, failed_update(&job_id, err)).await;
+            release_outputs(&reserved_outputs, &guard_outputs.paths).await;
+            guard_outputs.disarm();
+            return;
+        }
     }
 
     emit_update(
@@ -339,6 +371,7 @@ async fn run_job(
             percent: None,
             message: format!("Running {}", plan.program),
             eta_s: None,
+            argv: Some(plan.args.clone()),
             result: None,
             error: None,
         },
@@ -365,8 +398,9 @@ async fn run_job(
             } else {
                 ErrorCode::Io
             };
+            cleanup_on_failure(&plan);
             emit_update(&app, &entry, failed_update(&job_id, JobError::new(code, e.to_string()))).await;
-            release_outputs(&reserved_outputs, &plan.outputs).await;
+            release_outputs(&reserved_outputs, &guard_outputs.paths).await;
             guard_outputs.disarm();
             return;
         }
@@ -432,9 +466,9 @@ async fn run_job(
 
     let exit_status = if cancelled {
         let _ = child.wait().await;
-        cleanup_outputs(&plan.outputs);
+        cleanup_on_failure(&plan);
         emit_update(&app, &entry, cancelled_update(&job_id, "Cancelled")).await;
-        release_outputs(&reserved_outputs, &plan.outputs).await;
+        release_outputs(&reserved_outputs, &guard_outputs.paths).await;
         guard_outputs.disarm();
         return;
     } else {
@@ -442,9 +476,9 @@ async fn run_job(
             _ = &mut cancel_rx => {
                 kill_process_group(pid, &mut child).await;
                 let _ = child.wait().await;
-                cleanup_outputs(&plan.outputs);
+                cleanup_on_failure(&plan);
                 emit_update(&app, &entry, cancelled_update(&job_id, "Cancelled")).await;
-                release_outputs(&reserved_outputs, &plan.outputs).await;
+                release_outputs(&reserved_outputs, &guard_outputs.paths).await;
                 guard_outputs.disarm();
                 return;
             }
@@ -455,14 +489,14 @@ async fn run_job(
     let exit_code = match exit_status {
         Ok(status) => status.code().unwrap_or(-1),
         Err(e) => {
-            cleanup_outputs(&plan.outputs);
+            cleanup_on_failure(&plan);
             emit_update(
                 &app,
                 &entry,
                 failed_update(&job_id, JobError::new(ErrorCode::Io, e.to_string())),
             )
             .await;
-            release_outputs(&reserved_outputs, &plan.outputs).await;
+            release_outputs(&reserved_outputs, &guard_outputs.paths).await;
             guard_outputs.disarm();
             return;
         }
@@ -481,6 +515,7 @@ async fn run_job(
                 percent: Some(100.0),
                 message: "Done".to_string(),
                 eta_s: Some(0),
+                argv: None,
                 result: Some(JobResult {
                     outputs: plan.outputs.clone(),
                     info,
@@ -490,7 +525,7 @@ async fn run_job(
             emit_update(&app, &entry, update).await;
         }
         Err(mut err) => {
-            cleanup_outputs(&plan.outputs);
+            cleanup_on_failure(&plan);
             if err.stderr_tail.is_none() && !state.stderr_tail.is_empty() {
                 let tail = state.stderr_tail.iter().cloned().collect::<Vec<_>>().join("\n");
                 err = err.with_stderr(tail);
@@ -499,7 +534,7 @@ async fn run_job(
         }
     }
 
-    release_outputs(&reserved_outputs, &plan.outputs).await;
+    release_outputs(&reserved_outputs, &guard_outputs.paths).await;
     guard_outputs.disarm();
 }
 
@@ -575,6 +610,7 @@ async fn handle_line(
                 percent: state.last_percent,
                 message: message.unwrap_or_else(|| "Running".to_string()),
                 eta_s,
+                argv: None,
                 result: None,
                 error: None,
             };
@@ -606,6 +642,7 @@ fn failed_update(job_id: &str, error: JobError) -> Update {
         percent: None,
         message: error.message.clone(),
         eta_s: None,
+        argv: None,
         result: None,
         error: Some(error),
     }
@@ -618,14 +655,63 @@ fn cancelled_update(job_id: &str, message: &str) -> Update {
         percent: None,
         message: message.to_string(),
         eta_s: None,
+        argv: None,
         result: None,
         error: None,
     }
 }
 
+/// Deletes ONLY files inside `created_dirs` on cancel/failure (never outside).
+pub fn cleanup_created_dirs_files(created_dirs: &[PathBuf]) {
+    for dir in created_dirs {
+        let Ok(canon_dir) = fs::canonicalize(dir) else {
+            continue;
+        };
+        cleanup_files_under(&canon_dir, &canon_dir);
+    }
+}
+
+fn cleanup_files_under(root: &Path, current: &Path) {
+    let Ok(entries) = fs::read_dir(current) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            if is_strictly_inside(root, &path) {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            cleanup_files_under(root, &path);
+        } else if meta.is_file() && is_strictly_inside(root, &path) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+fn is_strictly_inside(root: &Path, candidate: &Path) -> bool {
+    let Ok(canon_candidate) = fs::canonicalize(candidate) else {
+        return false;
+    };
+    canon_candidate.starts_with(root) && canon_candidate != root
+}
+
 fn cleanup_outputs(outputs: &[PathBuf]) {
     for path in outputs {
         let _ = fs::remove_file(path);
+    }
+}
+
+fn cleanup_on_failure(plan: &Plan) {
+    if !plan.created_dirs.is_empty() {
+        cleanup_created_dirs_files(&plan.created_dirs);
+    } else {
+        cleanup_outputs(&plan.outputs);
     }
 }
 

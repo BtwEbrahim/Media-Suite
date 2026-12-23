@@ -81,10 +81,20 @@
             <h1>Video</h1>
             <span class="panel-tag">FFMPEG // PRESETS</span>
           </div>
-          <p class="subtitle">Convert media offline using presets and absolute paths.</p>
+          <p class="subtitle">Convert media offline using presets or advanced argv mode.</p>
 
           <form id="ffmpeg-form" class="card form-grid">
             <div class="field">
+              <label for="ffmpeg-mode">Mode</label>
+              <div class="select-wrap">
+                <select id="ffmpeg-mode">
+                  <option value="preset">Preset</option>
+                  <option value="advanced">Advanced</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-input-path">Input Media Path (Absolute)</label>
               <input
                 id="ffmpeg-input-path"
@@ -94,7 +104,7 @@
               />
             </div>
 
-            <div class="field">
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-output-path">Output File Path (Absolute)</label>
               <input
                 id="ffmpeg-output-path"
@@ -104,7 +114,7 @@
               />
             </div>
 
-            <div class="field">
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-preset">Preset</label>
               <div class="select-wrap">
                 <select id="ffmpeg-preset" required>
@@ -122,7 +132,7 @@
               </div>
             </div>
 
-            <div class="field">
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-fps">FPS</label>
               <div class="select-wrap">
                 <select id="ffmpeg-fps">
@@ -134,7 +144,7 @@
               </div>
             </div>
 
-            <div class="field">
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-aspect">Aspect Ratio</label>
               <div class="select-wrap">
                 <select id="ffmpeg-aspect">
@@ -147,7 +157,7 @@
               </div>
             </div>
 
-            <div class="field">
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-aspect-mode">Aspect Mode</label>
               <div class="select-wrap">
                 <select id="ffmpeg-aspect-mode">
@@ -157,24 +167,65 @@
               </div>
             </div>
 
-            <div class="field">
+            <div class="field" data-mode="preset">
               <label for="ffmpeg-gif-start">GIF Start (s)</label>
               <input id="ffmpeg-gif-start" type="number" min="0" step="0.1" value="0" />
             </div>
 
-            <div class="field">
-              <label for="ffmpeg-gif-duration">GIF Duration (s, max 15)</label>
-              <input id="ffmpeg-gif-duration" type="number" min="0.1" max="15" step="0.1" value="10" />
+            <div class="field" data-mode="preset">
+              <label for="ffmpeg-gif-duration">GIF Duration (s)</label>
+              <input id="ffmpeg-gif-duration" type="number" min="0.1" step="0.1" value="10" />
             </div>
 
-            <div class="field">
-              <label for="ffmpeg-gif-fps">GIF FPS (max 30)</label>
-              <input id="ffmpeg-gif-fps" type="number" min="1" max="30" value="15" />
+            <div class="field" data-mode="preset">
+              <label for="ffmpeg-gif-fps">GIF FPS</label>
+              <input id="ffmpeg-gif-fps" type="number" min="1" value="15" />
             </div>
 
-            <div class="field">
-              <label for="ffmpeg-gif-width">GIF Width (px, max 720)</label>
-              <input id="ffmpeg-gif-width" type="number" min="64" max="720" value="480" />
+            <div class="field" data-mode="preset">
+              <label for="ffmpeg-gif-width">GIF Width (px)</label>
+              <input id="ffmpeg-gif-width" type="number" min="1" value="480" />
+            </div>
+
+            <div class="field" data-mode="advanced" style="display: none;">
+              <label for="ffmpeg-adv-inputs">Input File Paths (One per line, Absolute)</label>
+              <textarea
+                id="ffmpeg-adv-inputs"
+                rows="3"
+                placeholder="/home/user/videos/clip.mp4"
+              ></textarea>
+            </div>
+
+            <div class="field" data-mode="advanced" style="display: none;">
+              <label for="ffmpeg-adv-options">Options (shell-words, no -y)</label>
+              <input
+                id="ffmpeg-adv-options"
+                type="text"
+                placeholder='-vf "fps=10,scale=640:-1"'
+              />
+            </div>
+
+            <div class="field" data-mode="advanced" style="display: none;">
+              <label for="ffmpeg-adv-output-dir">New Output Folder (Absolute)</label>
+              <input
+                id="ffmpeg-adv-output-dir"
+                type="text"
+                placeholder="/home/user/videos/frames_out"
+              />
+            </div>
+
+            <div class="field" data-mode="advanced" style="display: none;">
+              <label for="ffmpeg-adv-output-pattern">Output Filename or Pattern</label>
+              <input
+                id="ffmpeg-adv-output-pattern"
+                type="text"
+                placeholder="frame_%04d.png"
+              />
+            </div>
+
+            <div class="field" style="grid-column: 1 / -1;">
+              <label for="ffmpeg-argv-preview">Exact argv</label>
+              <pre id="ffmpeg-argv-preview" class="job-error-stderr"></pre>
             </div>
 
             <div class="form-actions">

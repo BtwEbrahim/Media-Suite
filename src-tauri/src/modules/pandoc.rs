@@ -91,6 +91,7 @@ pub fn plan_pandoc(input_val: &Value, output_val: &Value, from_val: Option<&str>
         program: "pandoc".to_string(),
         args,
         outputs: vec![output_path],
+        created_dirs: Vec::new(),
         total_hint: None,
     })
 }

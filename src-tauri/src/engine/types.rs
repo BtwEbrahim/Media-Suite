@@ -88,6 +88,8 @@ pub struct Plan {
     pub program: String,
     pub args: Vec<String>,
     pub outputs: Vec<PathBuf>,
+    #[serde(default)]
+    pub created_dirs: Vec<PathBuf>,
     pub total_hint: Option<f64>,
 }
 
@@ -145,6 +147,8 @@ pub struct Update {
     pub message: String,
     pub eta_s: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<JobResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<JobError>,
@@ -180,6 +184,7 @@ mod tests {
             percent: Some(100.0),
             message: "completed".into(),
             eta_s: None,
+            argv: None,
             result: Some(JobResult {
                 outputs: vec![PathBuf::from("/tmp/out.pdf")],
                 info: json!({}),
@@ -196,6 +201,7 @@ mod tests {
             percent: None,
             message: "boom".into(),
             eta_s: None,
+            argv: None,
             result: None,
             error: Some(JobError::new(ErrorCode::ToolFailed, "exit 1")),
         };

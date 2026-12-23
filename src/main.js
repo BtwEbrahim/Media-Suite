@@ -123,6 +123,9 @@ function createJobRow(jobId) {
   const messageEl = document.createElement("div");
   messageEl.className = "job-message";
 
+  const argvEl = document.createElement("pre");
+  argvEl.className = "job-error-stderr hidden";
+
   const progressWrap = document.createElement("div");
   progressWrap.className = "progress-wrap";
 
@@ -148,13 +151,14 @@ function createJobRow(jobId) {
 
   progressWrap.append(spinnerEl, meterEl, percentEl);
 
-  row.append(header, messageEl, progressWrap, errorEl);
+  row.append(header, messageEl, argvEl, progressWrap, errorEl);
   document.getElementById("jobs-list").prepend(row);
 
   const refs = {
     row,
     stateEl,
     messageEl,
+    argvEl,
     spinnerEl,
     meterEl,
     segments,
@@ -197,6 +201,11 @@ function handleJobUpdate(payload) {
   refs.row.dataset.state = stateLower;
   refs.stateEl.textContent = state;
   refs.messageEl.textContent = payload.message ? String(payload.message) : "";
+
+  if (Array.isArray(payload.argv) && payload.argv.length > 0) {
+    refs.argvEl.textContent = JSON.stringify(["ffmpeg", ...payload.argv]);
+    refs.argvEl.classList.remove("hidden");
+  }
 
   if (payload.percent === null || payload.percent === undefined) {
     refs.spinnerEl.classList.toggle("hidden", isTerminal);
@@ -241,39 +250,174 @@ function setupPandocForm() {
   });
 }
 
+function buildPreviewArgv() {
+  const modeEl = document.getElementById("ffmpeg-mode");
+  const mode = modeEl ? modeEl.value : "preset";
+
+  if (mode === "advanced") {
+    const inputs = (document.getElementById("ffmpeg-adv-inputs")?.value || "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const optionsRaw = document.getElementById("ffmpeg-adv-options")?.value || "";
+    const outputDir = (document.getElementById("ffmpeg-adv-output-dir")?.value || "").trim();
+    const outputPattern = (document.getElementById("ffmpeg-adv-output-pattern")?.value || "").trim();
+    const sep = outputDir.endsWith("/") || outputDir.endsWith("\\") ? "" : "/";
+    const out = outputDir && outputPattern ? `${outputDir}${sep}${outputPattern}` : outputPattern;
+
+    const argv = ["ffmpeg", "-nostdin", "-n"];
+    for (const inp of inputs) {
+      argv.push("-i", inp);
+    }
+    if (optionsRaw.trim()) {
+      argv.push(optionsRaw.trim());
+    }
+    argv.push("-progress", "pipe:1", "-nostats");
+    if (out) argv.push(out);
+    return argv;
+  }
+
+  const input = document.getElementById("ffmpeg-input-path").value.trim();
+  const output = document.getElementById("ffmpeg-output-path").value.trim();
+  const preset = document.getElementById("ffmpeg-preset").value;
+  const fps = document.getElementById("ffmpeg-fps").value;
+  const aspect = document.getElementById("ffmpeg-aspect").value;
+  const aspectMode = document.getElementById("ffmpeg-aspect-mode").value;
+  const gifStart = document.getElementById("ffmpeg-gif-start").value;
+  const gifDuration = document.getElementById("ffmpeg-gif-duration").value;
+  const gifFps = document.getElementById("ffmpeg-gif-fps").value;
+  const gifWidth = document.getElementById("ffmpeg-gif-width").value;
+
+  const argv = ["ffmpeg", "-nostdin", "-n"];
+  if (preset === "gif_palette") {
+    argv.push("-ss", String(gifStart), "-t", String(gifDuration));
+  }
+  argv.push("-i", input);
+  if (preset === "gif_palette") {
+    argv.push(
+      "-filter_complex",
+      `fps=${gifFps},scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`
+    );
+  } else if (["mp4_h264", "mp4_h265", "webm_vp9_opus", "mkv_ffv1_flac"].includes(preset)) {
+    const stages = [];
+    if (aspect !== "original") {
+      stages.push(`${aspectMode}=${aspect}`);
+    }
+    stages.push("crop=trunc(iw/2)*2:trunc(ih/2)*2");
+    if (fps !== "original") stages.push(`fps=${fps}`);
+    argv.push("-vf", stages.join(","));
+  }
+  argv.push("-progress", "pipe:1", "-nostats", output);
+  return argv;
+}
+
 function setupPresetFields() {
   const el = (id) => document.getElementById(`ffmpeg-${id}`);
+  if (!el("preset")) return;
+
   const show = (id, on) => {
-    el(id).closest(".field").style.display = on ? "" : "none";
+    const field = el(id)?.closest(".field");
+    if (field) field.style.display = on ? "" : "none";
   };
-  const videoPresets = ["mp4_h264", "mp4_h265", "webm_vp9_opus", "mkv_ffv1_flac"];
+
+  const videoPresets = new Set(["mp4_h264", "mp4_h265", "webm_vp9_opus", "mkv_ffv1_flac"]);
   const extensions = {
-    mp4_h264: "mp4", mp4_h265: "mp4", webm_vp9_opus: "webm",
-    mkv_remux: "mkv", mkv_flac_audio: "mkv", mkv_ffv1_flac: "mkv",
-    gif_palette: "gif", audio_mp3: "mp3", audio_flac: "flac", audio_wav: "wav",
+    mp4_h264: "mp4",
+    mp4_h265: "mp4",
+    webm_vp9_opus: "webm",
+    mkv_remux: "mkv",
+    mkv_flac_audio: "mkv",
+    mkv_ffv1_flac: "mkv",
+    gif_palette: "gif",
+    audio_mp3: "mp3",
+    audio_flac: "flac",
+    audio_wav: "wav",
+  };
+  const defaults = {
+    fps: "original",
+    aspect: "original",
+    "aspect-mode": "pad",
+    "gif-start": "0",
+    "gif-duration": "10",
+    "gif-fps": "15",
+    "gif-width": "480",
   };
 
   const update = () => {
-    const preset = el("preset").value;
-    const isVideo = videoPresets.includes(preset);
-    if (!isVideo) {
-      el("fps").value = "original";
-      el("aspect").value = "original";
+    const mode = el("mode")?.value || "preset";
+    const isAdvanced = mode === "advanced";
+
+    document.querySelectorAll('#ffmpeg-form .field[data-mode="advanced"]').forEach((field) => {
+      field.style.display = isAdvanced ? "" : "none";
+      field.querySelectorAll("input, textarea").forEach((inp) => {
+        inp.required = isAdvanced && inp.id !== "ffmpeg-adv-options";
+      });
+    });
+
+    document.querySelectorAll('#ffmpeg-form .field[data-mode="preset"]').forEach((field) => {
+      const inp = field.querySelector("input, select");
+      if (inp && (inp.id === "ffmpeg-input-path" || inp.id === "ffmpeg-output-path" || inp.id === "ffmpeg-preset")) {
+        inp.required = !isAdvanced;
+      }
+      if (isAdvanced) {
+        field.style.display = "none";
+      }
+    });
+
+    if (!isAdvanced) {
+      const preset = el("preset").value;
+      const isVideo = videoPresets.has(preset);
+      const isGif = preset === "gif_palette";
+
+      show("input-path", true);
+      show("output-path", true);
+      show("preset", true);
+
+      if (!isVideo) {
+        el("fps").value = defaults.fps;
+        el("aspect").value = defaults.aspect;
+      }
+
+      const showAspectMode = isVideo && el("aspect").value !== "original";
+      if (!showAspectMode) {
+        el("aspect-mode").value = defaults["aspect-mode"];
+      }
+
+      show("fps", isVideo);
+      show("aspect", isVideo);
+      show("aspect-mode", showAspectMode);
+
+      ["gif-start", "gif-duration", "gif-fps", "gif-width"].forEach((id) => {
+        if (!isGif) {
+          el(id).value = defaults[id];
+        }
+        show(id, isGif);
+      });
     }
-    show("fps", isVideo);
-    show("aspect", isVideo);
-    show("aspect-mode", isVideo && el("aspect").value !== "original");
-    ["gif-start", "gif-duration", "gif-fps", "gif-width"].forEach((id) =>
-      show(id, preset === "gif_palette")
-    );
+
+    const preview = document.getElementById("ffmpeg-argv-preview");
+    if (preview) {
+      preview.textContent = JSON.stringify(buildPreviewArgv());
+    }
   };
 
+  el("mode")?.addEventListener("change", update);
   el("preset").addEventListener("change", () => {
     const out = el("output-path");
-    out.value = out.value.replace(/\.[^./]*$/, `.${extensions[el("preset").value]}`);
+    const ext = extensions[el("preset").value];
+    if (ext && out.value) {
+      out.value = out.value.replace(/\.[^./\\]*$/, `.${ext}`);
+    }
     update();
   });
   el("aspect").addEventListener("change", update);
+  document.querySelectorAll("#ffmpeg-form input, #ffmpeg-form textarea, #ffmpeg-form select").forEach((node) => {
+    node.addEventListener("input", () => {
+      const preview = document.getElementById("ffmpeg-argv-preview");
+      if (preview) preview.textContent = JSON.stringify(buildPreviewArgv());
+    });
+  });
+
   update();
 }
 
@@ -285,36 +429,60 @@ function setupFfmpegForm() {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
 
-    const input = document.getElementById("ffmpeg-input-path").value.trim();
-    const output = document.getElementById("ffmpeg-output-path").value.trim();
-    const preset = document.getElementById("ffmpeg-preset").value;
-    const fps = document.getElementById("ffmpeg-fps").value;
-    const aspect = document.getElementById("ffmpeg-aspect").value;
-    const aspect_mode = document.getElementById("ffmpeg-aspect-mode").value;
-    const gif_start = Number(document.getElementById("ffmpeg-gif-start").value);
-    const gif_duration = Number(document.getElementById("ffmpeg-gif-duration").value);
-    const gif_fps = Number(document.getElementById("ffmpeg-gif-fps").value);
-    const gif_width = Number(document.getElementById("ffmpeg-gif-width").value);
-
+    const mode = document.getElementById("ffmpeg-mode")?.value || "preset";
     statusEl.textContent = "Submitting…";
 
     try {
-      await invoke("job_submit", {
-        module: "ffmpeg",
-        action: "convert",
-        params: {
-          input,
-          output,
-          preset,
-          fps,
-          aspect,
-          aspect_mode,
-          gif_start,
-          gif_duration,
-          gif_fps,
-          gif_width,
-        },
-      });
+      if (mode === "advanced") {
+        const inputs = (document.getElementById("ffmpeg-adv-inputs")?.value || "")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const options = document.getElementById("ffmpeg-adv-options")?.value || "";
+        const output_dir = (document.getElementById("ffmpeg-adv-output-dir")?.value || "").trim();
+        const output_pattern = (document.getElementById("ffmpeg-adv-output-pattern")?.value || "").trim();
+
+        await invoke("job_submit", {
+          module: "ffmpeg",
+          action: "convert",
+          params: {
+            mode: "advanced",
+            inputs,
+            options,
+            output_dir,
+            output_pattern,
+          },
+        });
+      } else {
+        const input = document.getElementById("ffmpeg-input-path").value.trim();
+        const output = document.getElementById("ffmpeg-output-path").value.trim();
+        const preset = document.getElementById("ffmpeg-preset").value;
+        const fps = document.getElementById("ffmpeg-fps").value;
+        const aspect = document.getElementById("ffmpeg-aspect").value;
+        const aspect_mode = document.getElementById("ffmpeg-aspect-mode").value;
+        const gif_start = Number(document.getElementById("ffmpeg-gif-start").value);
+        const gif_duration = Number(document.getElementById("ffmpeg-gif-duration").value);
+        const gif_fps = Number(document.getElementById("ffmpeg-gif-fps").value);
+        const gif_width = Number(document.getElementById("ffmpeg-gif-width").value);
+
+        await invoke("job_submit", {
+          module: "ffmpeg",
+          action: "convert",
+          params: {
+            mode: "preset",
+            input,
+            output,
+            preset,
+            fps,
+            aspect,
+            aspect_mode,
+            gif_start,
+            gif_duration,
+            gif_fps,
+            gif_width,
+          },
+        });
+      }
       statusEl.textContent = "Submitted.";
     } catch (err) {
       const parsed = formatJobError(err);
@@ -326,6 +494,7 @@ function setupFfmpegForm() {
 window.addEventListener("DOMContentLoaded", async () => {
   setupTabs();
   setupPandocForm();
+  setupPresetFields();
   setupFfmpegForm();
 
   await listen("job://update", (event) => {

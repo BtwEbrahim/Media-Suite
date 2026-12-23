@@ -190,13 +190,13 @@ fn parse_gif_fps(val: Option<&Value>) -> Result<u32, JobError> {
         Some(Value::Number(n)) => {
             let fps = n
                 .as_u64()
-                .ok_or_else(|| JobError::new(ErrorCode::BadInput, "gif_fps must be an integer"))?;
-            if (1..=30).contains(&fps) {
+                .ok_or_else(|| JobError::new(ErrorCode::BadInput, "gif_fps must be a positive integer"))?;
+            if fps >= 1 {
                 Ok(fps as u32)
             } else {
                 Err(JobError::new(
                     ErrorCode::BadInput,
-                    "gif_fps must be between 1 and 30",
+                    "gif_fps must be >= 1",
                 ))
             }
         }
@@ -210,13 +210,13 @@ fn parse_gif_width(val: Option<&Value>) -> Result<u32, JobError> {
         Some(Value::Number(n)) => {
             let w = n
                 .as_u64()
-                .ok_or_else(|| JobError::new(ErrorCode::BadInput, "gif_width must be an integer"))?;
-            if (64..=720).contains(&w) {
+                .ok_or_else(|| JobError::new(ErrorCode::BadInput, "gif_width must be a positive integer"))?;
+            if w >= 1 {
                 Ok(w as u32)
             } else {
                 Err(JobError::new(
                     ErrorCode::BadInput,
-                    "gif_width must be between 64 and 720",
+                    "gif_width must be >= 1",
                 ))
             }
         }
@@ -257,12 +257,12 @@ fn parse_gif_duration(val: Option<&Value>) -> Result<f64, JobError> {
             let d = n
                 .as_f64()
                 .ok_or_else(|| JobError::new(ErrorCode::BadInput, "gif_duration must be a number"))?;
-            if d.is_finite() && d > 0.0 && d <= 15.0 {
+            if d.is_finite() && d > 0.0 {
                 Ok(d)
             } else {
                 Err(JobError::new(
                     ErrorCode::BadInput,
-                    "gif_duration must be > 0 and <= 15",
+                    "gif_duration must be > 0",
                 ))
             }
         }
@@ -469,6 +469,135 @@ fn build_preset_args(opts: FfmpegOptions, input_str: &str, output_str: &str) -> 
     args
 }
 
+/// Builds argv for FFmpeg Advanced mode using `shell-words` (never a shell).
+pub fn build_advanced_args(
+    inputs: &[PathBuf],
+    raw_options: &str,
+    output_path: &Path,
+) -> Result<Vec<String>, JobError> {
+    if inputs.is_empty() {
+        return Err(JobError::new(
+            ErrorCode::BadInput,
+            "advanced mode requires at least one input file",
+        ));
+    }
+
+    let split_opts = shell_words::split(raw_options).map_err(|e| {
+        JobError::new(
+            ErrorCode::BadInput,
+            format!("failed to parse options with shell-words: {e}"),
+        )
+    })?;
+
+    if split_opts.iter().any(|tok| tok == "-y") {
+        return Err(JobError::new(
+            ErrorCode::BadInput,
+            "advanced options cannot contain -y",
+        ));
+    }
+
+    let mut args = vec!["-nostdin".to_string(), "-n".to_string()];
+    for input in inputs {
+        args.push("-i".to_string());
+        args.push(input.to_string_lossy().into_owned());
+    }
+    args.extend(split_opts);
+    args.extend([
+        "-progress".to_string(),
+        "pipe:1".to_string(),
+        "-nostats".to_string(),
+        output_path.to_string_lossy().into_owned(),
+    ]);
+    Ok(args)
+}
+
+/// Pure planner for Advanced mode: validates inputs, new output folder, pattern, and argv.
+pub fn plan_ffmpeg_advanced(obj: &serde_json::Map<String, Value>) -> Result<Plan, JobError> {
+    let inputs_val = obj
+        .get("inputs")
+        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "inputs must be a non-empty array"))?;
+    let inputs_arr = inputs_val
+        .as_array()
+        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "inputs must be an array"))?;
+    if inputs_arr.is_empty() {
+        return Err(JobError::new(
+            ErrorCode::BadInput,
+            "inputs must contain at least one file path",
+        ));
+    }
+
+    let mut inputs = Vec::with_capacity(inputs_arr.len());
+    for item in inputs_arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| JobError::new(ErrorCode::BadInput, "each input must be a string path"))?;
+        let p = PathBuf::from(s.trim());
+        if !p.is_absolute() {
+            return Err(JobError::new(
+                ErrorCode::BadInput,
+                format!("input must be an absolute path: {}", p.display()),
+            ));
+        }
+        if !p.is_file() {
+            return Err(JobError::new(
+                ErrorCode::BadInput,
+                format!("input is not a file: {}", p.display()),
+            ));
+        }
+        inputs.push(p);
+    }
+
+    let output_dir_str = obj
+        .get("output_dir")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "output_dir is required"))?;
+    let output_dir = PathBuf::from(output_dir_str);
+    if !output_dir.is_absolute() {
+        return Err(JobError::new(
+            ErrorCode::BadInput,
+            "output_dir must be an absolute path",
+        ));
+    }
+    if output_dir.exists() {
+        return Err(JobError::new(
+            ErrorCode::OutputExists,
+            format!("output folder already exists: {}", output_dir.display()),
+        ));
+    }
+
+    let output_pattern = obj
+        .get("output_pattern")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "output_pattern is required"))?;
+    let pattern_path = Path::new(output_pattern);
+    if pattern_path.is_absolute() || output_pattern.contains('/') || output_pattern.contains('\\') {
+        return Err(JobError::new(
+            ErrorCode::BadInput,
+            "output_pattern must be a filename or pattern without path separators",
+        ));
+    }
+
+    let raw_options = obj
+        .get("options")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let output_path = output_dir.join(output_pattern);
+    let args = build_advanced_args(&inputs, raw_options, &output_path)?;
+
+    Ok(Plan {
+        program: "ffmpeg".to_string(),
+        args,
+        outputs: vec![output_path],
+        created_dirs: vec![output_dir],
+        total_hint: None,
+    })
+}
+
 /// Pure planner: validates paths, preset, fps/aspect rules, and output extension.
 pub fn plan_ffmpeg_with_options(
     input_val: &Value,
@@ -542,6 +671,7 @@ pub fn plan_ffmpeg_with_options(
         program: "ffmpeg".to_string(),
         args,
         outputs: vec![output_path],
+        created_dirs: Vec::new(),
         total_hint,
     })
 }
@@ -552,7 +682,7 @@ pub fn parse_ffmpeg_line(stream: Stream, line: &str, state: &mut ParseState) -> 
         Stream::Stderr => {
             if let Some(dur) = parse_duration_secs(line) {
                 if state.duration_s.is_none() {
-                   state.duration_s = Some(dur);
+                    state.duration_s = Some(dur);
                 }
                 return Some(Progress {
                     percent: state.last_percent,
@@ -643,6 +773,17 @@ impl Module for Ffmpeg {
             ));
         }
 
+        let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("preset");
+        if mode == "advanced" {
+            return plan_ffmpeg_advanced(obj);
+        }
+        if mode != "preset" {
+            return Err(JobError::new(
+                ErrorCode::BadInput,
+                format!("unknown ffmpeg mode: {mode}"),
+            ));
+        }
+
         let input_val = obj.get("input").unwrap_or(&Value::Null);
         let output_val = obj.get("output").unwrap_or(&Value::Null);
 
@@ -687,6 +828,7 @@ impl Module for Ffmpeg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::runner::cleanup_created_dirs_files;
     use crate::engine::types::MAX_STDERR_TAIL;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -954,60 +1096,23 @@ mod tests {
     }
 
     #[test]
-    fn gif_validation_only_applies_to_gif_preset_and_enforces_caps() {
+    fn gif_validation_only_applies_to_gif_preset_and_removes_caps() {
         let input = unique_temp_path("in.mkv");
         fs::write(&input, b"x").unwrap();
 
-        // Invalid gif_width/gif_duration are ignored for non-GIF presets.
+        // Large gif_width/gif_duration/gif_fps are allowed on gif_palette (no caps).
         let plan = Ffmpeg
             .plan(&json!({
                 "input": input.to_string_lossy(),
-                "output": unique_temp_path("out.mp4").to_string_lossy(),
-                "preset": "mp4_h264",
-                "gif_width": 99999,
-                "gif_duration": 99999,
-                "gif_fps": 999
+                "output": unique_temp_path("out.gif").to_string_lossy(),
+                "preset": "gif_palette",
+                "gif_width": 1920,
+                "gif_duration": 120,
+                "gif_fps": 60
             }))
             .unwrap();
-        assert_eq!(plan.total_hint, None);
-
-        // Caps enforced on gif_palette.
-        assert_eq!(
-            Ffmpeg
-                .plan(&json!({
-                    "input": input.to_string_lossy(),
-                    "output": unique_temp_path("out.gif").to_string_lossy(),
-                    "preset": "gif_palette",
-                    "gif_width": 721
-                }))
-                .unwrap_err()
-                .code,
-            ErrorCode::BadInput
-        );
-        assert_eq!(
-            Ffmpeg
-                .plan(&json!({
-                    "input": input.to_string_lossy(),
-                    "output": unique_temp_path("out.gif").to_string_lossy(),
-                    "preset": "gif_palette",
-                    "gif_fps": 31
-                }))
-                .unwrap_err()
-                .code,
-            ErrorCode::BadInput
-        );
-        assert_eq!(
-            Ffmpeg
-                .plan(&json!({
-                    "input": input.to_string_lossy(),
-                    "output": unique_temp_path("out.gif").to_string_lossy(),
-                    "preset": "gif_palette",
-                    "gif_duration": 16
-                }))
-                .unwrap_err()
-                .code,
-            ErrorCode::BadInput
-        );
+        assert_eq!(plan.total_hint, Some(120.0));
+        assert!(plan.args.contains(&"fps=60,scale=1920:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse".to_string()));
 
         let _ = fs::remove_file(&input);
     }
@@ -1073,5 +1178,83 @@ mod tests {
         let err = Ffmpeg.finish(1, &state).unwrap_err();
         assert_eq!(err.code, ErrorCode::ToolFailed);
         assert_eq!(err.stderr_tail.as_deref(), Some("Error opening input"));
+    }
+
+    #[test]
+    fn advanced_mode_argv_shell_words_and_rejects_dash_y() {
+        let base = unique_temp_path("adv_base");
+        fs::create_dir_all(&base).unwrap();
+        let in1 = base.join("a.mp4");
+        let in2 = base.join("b.wav");
+        fs::write(&in1, b"1").unwrap();
+        fs::write(&in2, b"2").unwrap();
+
+        let out_dir = base.join("frames_out");
+        let plan = Ffmpeg
+            .plan(&json!({
+                "mode": "advanced",
+                "inputs": [in1.to_string_lossy(), in2.to_string_lossy()],
+                "options": "-vf \"scale=1280:-1\" -c:v libx264",
+                "output_dir": out_dir.to_string_lossy(),
+                "output_pattern": "frame_%04d.png"
+            }))
+            .unwrap();
+
+        assert_eq!(plan.created_dirs, vec![out_dir.clone()]);
+        assert_eq!(plan.outputs, vec![out_dir.join("frame_%04d.png")]);
+        assert_eq!(
+            plan.args,
+            vec![
+                "-nostdin",
+                "-n",
+                "-i",
+                in1.to_str().unwrap(),
+                "-i",
+                in2.to_str().unwrap(),
+                "-vf",
+                "scale=1280:-1",
+                "-c:v",
+                "libx264",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                out_dir.join("frame_%04d.png").to_str().unwrap(),
+            ]
+        );
+
+        let err = Ffmpeg
+            .plan(&json!({
+                "mode": "advanced",
+                "inputs": [in1.to_string_lossy()],
+                "options": "-y -c:v copy",
+                "output_dir": out_dir.to_string_lossy(),
+                "output_pattern": "out.mp4"
+            }))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleanup_only_deletes_files_inside_created_dir() {
+        let base = unique_temp_path("cleanup_base");
+        let outside_dir = base.join("outside");
+        let new_dir = base.join("new_out");
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+
+        let outside_file = outside_dir.join("keep.txt");
+        let inside_file = new_dir.join("frame_0001.png");
+        fs::write(&outside_file, b"keep").unwrap();
+        fs::write(&inside_file, b"temp").unwrap();
+
+        cleanup_created_dirs_files(&[new_dir.clone()]);
+
+        assert!(!inside_file.exists());
+        assert!(outside_file.exists());
+        assert!(new_dir.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
