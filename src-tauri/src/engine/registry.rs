@@ -61,6 +61,7 @@ mod tests {
                 args: vec![],
                 outputs: vec![],
                 total_hint: None,
+                created_dirs: Vec::new(),
             })
         }
 
