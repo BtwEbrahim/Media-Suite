@@ -100,7 +100,6 @@
                 id="ffmpeg-input-path"
                 type="text"
                 placeholder="/home/user/videos/clip.m2ts"
-                required
               />
             </div>
 
@@ -110,14 +109,13 @@
                 id="ffmpeg-output-path"
                 type="text"
                 placeholder="/home/user/videos/clip.mp4"
-                required
               />
             </div>
 
             <div class="field" data-mode="preset">
               <label for="ffmpeg-preset">Preset</label>
               <div class="select-wrap">
-                <select id="ffmpeg-preset" required>
+                <select id="ffmpeg-preset">
                   <option value="mp4_h264">MP4 H.264 (.mp4)</option>
                   <option value="mp4_h265">MP4 H.265 (.mp4)</option>
                   <option value="webm_vp9_opus">WebM VP9 + Opus (.webm)</option>
@@ -188,11 +186,20 @@
             </div>
 
             <div class="field" data-mode="advanced" style="display: none;">
-              <label for="ffmpeg-adv-inputs">Input File Paths (One per line, Absolute)</label>
+              <label for="ffmpeg-adv-input-options">Input Options (shell-words, before -i, no -y)</label>
+              <input
+                id="ffmpeg-adv-input-options"
+                type="text"
+                placeholder="-framerate 24"
+              />
+            </div>
+
+            <div class="field" data-mode="advanced" style="display: none;">
+              <label for="ffmpeg-adv-inputs">Input File Paths or Patterns (One per line, Absolute)</label>
               <textarea
                 id="ffmpeg-adv-inputs"
                 rows="3"
-                placeholder="/home/user/videos/clip.mp4"
+                placeholder="/home/user/videos/frame_%04d.png"
               ></textarea>
             </div>
 
@@ -223,11 +230,6 @@
               />
             </div>
 
-            <div class="field" style="grid-column: 1 / -1;">
-              <label for="ffmpeg-argv-preview">Exact argv</label>
-              <pre id="ffmpeg-argv-preview" class="job-error-stderr"></pre>
-            </div>
-
             <div class="form-actions">
               <button type="submit" class="btn-primary">Convert</button>
               <span id="ffmpeg-submit-status" class="status-text" role="status"></span>
@@ -244,8 +246,63 @@
           <p class="card placeholder">Coming soon.</p>
         </section>
         <section id="tab-metadata" class="tab-panel">
-          <div class="panel-head"><h1>Metadata</h1><span class="panel-tag">BUS 05</span></div>
-          <p class="card placeholder">Coming soon.</p>
+          <div class="panel-head">
+            <h1>Metadata</h1>
+            <span class="panel-tag">EXIFTOOL // JPEG</span>
+          </div>
+          <p class="subtitle">Inspect, edit, or strip JPEG metadata into a new file.</p>
+
+          <form id="exiftool-form" class="card form-grid">
+            <div class="field">
+              <label for="exif-input-path">Input JPEG Path (Absolute)</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="exif-input-path" type="text" placeholder="/home/user/photos/photo.jpg" required />
+                <input id="exif-file-picker" type="file" accept=".jpg,.jpeg,image/jpeg" style="display:none;" />
+                <button type="button" id="exif-browse-btn" class="btn-secondary">Browse</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="exif-output-path">Output JPEG Path (Absolute, New File)</label>
+              <input id="exif-output-path" type="text" placeholder="/home/user/photos/photo_out.jpg" />
+            </div>
+
+            <div class="field">
+              <label for="exif-artist">Artist</label>
+              <input id="exif-artist" type="text" />
+            </div>
+
+            <div class="field">
+              <label for="exif-copyright">Copyright</label>
+              <input id="exif-copyright" type="text" />
+            </div>
+
+            <div class="field">
+              <label for="exif-image-description">ImageDescription</label>
+              <input id="exif-image-description" type="text" />
+            </div>
+
+            <div class="field">
+              <label for="exif-date-time-original">DateTimeOriginal</label>
+              <input id="exif-date-time-original" type="text" placeholder="2026:12:24 10:00:00" />
+            </div>
+
+            <div class="form-actions">
+              <button type="button" id="exif-read-btn" class="btn-secondary">Read Metadata</button>
+              <button type="submit" id="exif-save-copy-btn" class="btn-primary">Save copy</button>
+              <button type="button" id="exif-remove-all-btn" class="btn-cancel">Remove all</button>
+              <span id="exif-submit-status" class="status-text" role="status"></span>
+            </div>
+          </form>
+
+          <div class="card" style="margin-top:12px;">
+            <table id="exif-meta-table" class="meta-table">
+              <thead>
+                <tr><th>Tag</th><th>Value</th></tr>
+              </thead>
+              <tbody id="exif-meta-tbody"></tbody>
+            </table>
+          </div>
         </section>
         <section id="tab-upscale" class="tab-panel">
           <div class="panel-head"><h1>Upscale</h1><span class="panel-tag">BUS 06</span></div>

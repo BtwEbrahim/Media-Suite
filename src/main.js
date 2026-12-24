@@ -220,6 +220,9 @@ function handleJobUpdate(payload) {
   }
 
   renderJobError(refs.errorEl, payload.error);
+  if (isCompleted && payload.result?.info?.metadata) {
+    renderExifMetadataTable(payload.result.info.metadata);
+  }
   refs.cancelBtn.disabled = isTerminal;
 }
 
@@ -248,67 +251,6 @@ function setupPandocForm() {
       statusEl.textContent = `Error [${parsed.code}]: ${parsed.message}`;
     }
   });
-}
-
-function buildPreviewArgv() {
-  const modeEl = document.getElementById("ffmpeg-mode");
-  const mode = modeEl ? modeEl.value : "preset";
-
-  if (mode === "advanced") {
-    const inputs = (document.getElementById("ffmpeg-adv-inputs")?.value || "")
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const optionsRaw = document.getElementById("ffmpeg-adv-options")?.value || "";
-    const outputDir = (document.getElementById("ffmpeg-adv-output-dir")?.value || "").trim();
-    const outputPattern = (document.getElementById("ffmpeg-adv-output-pattern")?.value || "").trim();
-    const sep = outputDir.endsWith("/") || outputDir.endsWith("\\") ? "" : "/";
-    const out = outputDir && outputPattern ? `${outputDir}${sep}${outputPattern}` : outputPattern;
-
-    const argv = ["ffmpeg", "-nostdin", "-n"];
-    for (const inp of inputs) {
-      argv.push("-i", inp);
-    }
-    if (optionsRaw.trim()) {
-      argv.push(optionsRaw.trim());
-    }
-    argv.push("-progress", "pipe:1", "-nostats");
-    if (out) argv.push(out);
-    return argv;
-  }
-
-  const input = document.getElementById("ffmpeg-input-path").value.trim();
-  const output = document.getElementById("ffmpeg-output-path").value.trim();
-  const preset = document.getElementById("ffmpeg-preset").value;
-  const fps = document.getElementById("ffmpeg-fps").value;
-  const aspect = document.getElementById("ffmpeg-aspect").value;
-  const aspectMode = document.getElementById("ffmpeg-aspect-mode").value;
-  const gifStart = document.getElementById("ffmpeg-gif-start").value;
-  const gifDuration = document.getElementById("ffmpeg-gif-duration").value;
-  const gifFps = document.getElementById("ffmpeg-gif-fps").value;
-  const gifWidth = document.getElementById("ffmpeg-gif-width").value;
-
-  const argv = ["ffmpeg", "-nostdin", "-n"];
-  if (preset === "gif_palette") {
-    argv.push("-ss", String(gifStart), "-t", String(gifDuration));
-  }
-  argv.push("-i", input);
-  if (preset === "gif_palette") {
-    argv.push(
-      "-filter_complex",
-      `fps=${gifFps},scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`
-    );
-  } else if (["mp4_h264", "mp4_h265", "webm_vp9_opus", "mkv_ffv1_flac"].includes(preset)) {
-    const stages = [];
-    if (aspect !== "original") {
-      stages.push(`${aspectMode}=${aspect}`);
-    }
-    stages.push("crop=trunc(iw/2)*2:trunc(ih/2)*2");
-    if (fps !== "original") stages.push(`fps=${fps}`);
-    argv.push("-vf", stages.join(","));
-  }
-  argv.push("-progress", "pipe:1", "-nostats", output);
-  return argv;
 }
 
 function setupPresetFields() {
@@ -350,13 +292,22 @@ function setupPresetFields() {
     document.querySelectorAll('#ffmpeg-form .field[data-mode="advanced"]').forEach((field) => {
       field.style.display = isAdvanced ? "" : "none";
       field.querySelectorAll("input, textarea").forEach((inp) => {
-        inp.required = isAdvanced && inp.id !== "ffmpeg-adv-options";
+        inp.required =
+          isAdvanced &&
+          (inp.id === "ffmpeg-adv-inputs" ||
+            inp.id === "ffmpeg-adv-output-dir" ||
+            inp.id === "ffmpeg-adv-output-pattern");
       });
     });
 
     document.querySelectorAll('#ffmpeg-form .field[data-mode="preset"]').forEach((field) => {
       const inp = field.querySelector("input, select");
-      if (inp && (inp.id === "ffmpeg-input-path" || inp.id === "ffmpeg-output-path" || inp.id === "ffmpeg-preset")) {
+      if (
+        inp &&
+        (inp.id === "ffmpeg-input-path" ||
+          inp.id === "ffmpeg-output-path" ||
+          inp.id === "ffmpeg-preset")
+      ) {
         inp.required = !isAdvanced;
       }
       if (isAdvanced) {
@@ -394,11 +345,6 @@ function setupPresetFields() {
         show(id, isGif);
       });
     }
-
-    const preview = document.getElementById("ffmpeg-argv-preview");
-    if (preview) {
-      preview.textContent = JSON.stringify(buildPreviewArgv());
-    }
   };
 
   el("mode")?.addEventListener("change", update);
@@ -411,13 +357,6 @@ function setupPresetFields() {
     update();
   });
   el("aspect").addEventListener("change", update);
-  document.querySelectorAll("#ffmpeg-form input, #ffmpeg-form textarea, #ffmpeg-form select").forEach((node) => {
-    node.addEventListener("input", () => {
-      const preview = document.getElementById("ffmpeg-argv-preview");
-      if (preview) preview.textContent = JSON.stringify(buildPreviewArgv());
-    });
-  });
-
   update();
 }
 
@@ -434,6 +373,7 @@ function setupFfmpegForm() {
 
     try {
       if (mode === "advanced") {
+        const input_options = document.getElementById("ffmpeg-adv-input-options")?.value || "";
         const inputs = (document.getElementById("ffmpeg-adv-inputs")?.value || "")
           .split(/\r?\n/)
           .map((s) => s.trim())
@@ -447,6 +387,7 @@ function setupFfmpegForm() {
           action: "convert",
           params: {
             mode: "advanced",
+            input_options,
             inputs,
             options,
             output_dir,
@@ -490,12 +431,74 @@ function setupFfmpegForm() {
     }
   });
 }
+function renderExifMetadataTable(metadata) {
+  const tbody = document.getElementById("exif-meta-tbody");
+  if (!tbody) return;
+  tbody.replaceChildren();
 
+  const entries = metadata && typeof metadata === "object" ? Object.entries(metadata) : [];
+  for (const [key, val] of entries) {
+    const tr = document.createElement("tr");
+    const tdKey = document.createElement("td");
+    const tdVal = document.createElement("td");
+    tdKey.textContent = String(key);
+    tdVal.textContent = val == null ? "" : typeof val === "object" ? JSON.stringify(val) : String(val);
+    tr.append(tdKey, tdVal);
+    tbody.appendChild(tr);
+  }
+}
+
+function setupExiftoolForm() {
+  const form = document.getElementById("exiftool-form");
+  const statusEl = document.getElementById("exif-submit-status");
+  const browseBtn = document.getElementById("exif-browse-btn");
+  const picker = document.getElementById("exif-file-picker");
+  const readBtn = document.getElementById("exif-read-btn");
+  const removeAllBtn = document.getElementById("exif-remove-all-btn");
+  if (!form || !statusEl) return;
+
+  browseBtn?.addEventListener("click", () => picker?.click());
+  picker?.addEventListener("change", () => {
+    const file = picker.files?.[0];
+    if (file?.path) {
+      document.getElementById("exif-input-path").value = file.path;
+    }
+  });
+
+  const submitOp = async (op, extra = {}) => {
+    const input = document.getElementById("exif-input-path").value.trim();
+    const output = document.getElementById("exif-output-path").value.trim();
+    statusEl.textContent = "Submitting…";
+    try {
+      const params = op === "read" ? { op, input } : { op, input, output, ...extra };
+      await invoke("job_submit", { module: "exiftool", action: op, params });
+      statusEl.textContent = "Submitted.";
+    } catch (err) {
+      const parsed = formatJobError(err);
+      statusEl.textContent = `Error [${parsed.code}]: ${parsed.message}`;
+    }
+  };
+
+  readBtn?.addEventListener("click", () => submitOp("read"));
+  removeAllBtn?.addEventListener("click", () => submitOp("strip"));
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const tags = {
+      Artist: document.getElementById("exif-artist").value,
+      Copyright: document.getElementById("exif-copyright").value,
+      ImageDescription: document.getElementById("exif-image-description").value,
+      DateTimeOriginal: document.getElementById("exif-date-time-original").value,
+    };
+    await submitOp("edit", { tags });
+  });
+}
 window.addEventListener("DOMContentLoaded", async () => {
   setupTabs();
   setupPandocForm();
   setupPresetFields();
   setupFfmpegForm();
+  setupExiftoolForm();
 
   await listen("job://update", (event) => {
     handleJobUpdate(event.payload);
