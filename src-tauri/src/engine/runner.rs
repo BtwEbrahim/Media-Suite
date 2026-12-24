@@ -106,6 +106,7 @@ impl Runner {
         let mut reg = Registry::new();
         reg.register(Box::new(crate::modules::pandoc::Pandoc));
         reg.register(Box::new(crate::modules::ffmpeg::Ffmpeg));
+        reg.register(Box::new(crate::modules::exiftool::ExifTool));
         Self::new(reg)
     }
 
