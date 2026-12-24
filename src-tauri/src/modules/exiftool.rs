@@ -1,5 +1,5 @@
 // src-tauri/src/modules/exiftool.rs
-// Metadata inspection and stripping module wrapping `exiftool` via argv arrays only.
+// Metadata inspection, stripping, and editing module wrapping `exiftool` via argv arrays only.
 
 use crate::engine::types::{
     ErrorCode, JobError, Module, ParseState, Plan, Progress, Resource, Stream, MAX_STDOUT_LINES,
@@ -9,14 +9,15 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-/// Stateless module handle for ExifTool (never spawns processes outside tests).
+/// Stateless module handle for ExifTool (never spawns processes outside tests)[cite: 8, 9].
 pub struct ExifTool;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExifOp {
-    Read,
-    Strip,
-}
+const ALLOWED_EDIT_TAGS: [&str; 4] = [
+    "Artist",
+    "Copyright",
+    "ImageDescription",
+    "DateTimeOriginal",
+];
 
 fn validate_abs_no_parent(path: &Path, label: &str) -> Result<(), JobError> {
     if !path.is_absolute() {
@@ -82,7 +83,35 @@ fn validate_jpeg_input(path: &Path) -> Result<(), JobError> {
     Ok(())
 }
 
-/// Pure planner: validates inputs and constructs `exiftool` argv for `"read"` or `"strip"`.
+fn plan_output_path(
+    obj: &serde_json::Map<String, Value>,
+    input_path: &Path,
+) -> Result<PathBuf, JobError> {
+    let output_str = obj
+        .get("output")
+        .and_then(Value::as_str)
+        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "output must be a string path"))?;
+    let output_path = PathBuf::from(output_str);
+
+    validate_abs_no_parent(&output_path, "output")?;
+    validate_jpeg_ext(&output_path, "output")?;
+
+    if input_path == output_path {
+        return Err(JobError::new(
+            ErrorCode::BadInput,
+            "output must differ from input",
+        ));
+    }
+    if output_path.exists() || fs::symlink_metadata(&output_path).is_ok() {
+        return Err(JobError::new(
+            ErrorCode::OutputExists,
+            format!("output file already exists: {}", output_path.display()),
+        ));
+    }
+    Ok(output_path)
+}
+
+/// Pure planner: validates inputs and constructs `exiftool` argv for `"read"`, `"strip"`, or `"edit"`.
 pub fn plan_exiftool(params: &Value) -> Result<Plan, JobError> {
     let obj = params
         .as_object()
@@ -91,7 +120,7 @@ pub fn plan_exiftool(params: &Value) -> Result<Plan, JobError> {
     let op = obj
         .get("op")
         .and_then(Value::as_str)
-        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "op must be 'read' or 'strip'"))?;
+        .ok_or_else(|| JobError::new(ErrorCode::BadInput, "op must be 'read', 'strip', or 'edit'"))?;
 
     let input_str = obj
         .get("input")
@@ -104,6 +133,7 @@ pub fn plan_exiftool(params: &Value) -> Result<Plan, JobError> {
         "read" => Ok(Plan {
             program: "exiftool".to_string(),
             args: vec![
+                "-a".to_string(),
                 "-j".to_string(),
                 "-G1".to_string(),
                 "-struct".to_string(),
@@ -114,28 +144,7 @@ pub fn plan_exiftool(params: &Value) -> Result<Plan, JobError> {
             total_hint: None,
         }),
         "strip" => {
-            let output_str = obj
-                .get("output")
-                .and_then(Value::as_str)
-                .ok_or_else(|| JobError::new(ErrorCode::BadInput, "output must be a string path"))?;
-            let output_path = PathBuf::from(output_str);
-
-            validate_abs_no_parent(&output_path, "output")?;
-            validate_jpeg_ext(&output_path, "output")?;
-
-            if input_path == output_path {
-                return Err(JobError::new(
-                    ErrorCode::BadInput,
-                    "output must differ from input",
-                ));
-            }
-            if output_path.exists() || fs::symlink_metadata(&output_path).is_ok() {
-                return Err(JobError::new(
-                    ErrorCode::OutputExists,
-                    format!("output file already exists: {}", output_path.display()),
-                ));
-            }
-
+            let output_path = plan_output_path(obj, &input_path)?;
             Ok(Plan {
                 program: "exiftool".to_string(),
                 args: vec![
@@ -154,6 +163,43 @@ pub fn plan_exiftool(params: &Value) -> Result<Plan, JobError> {
                 total_hint: None,
             })
         }
+        "edit" => {
+            let output_path = plan_output_path(obj, &input_path)?;
+            let tags_obj = obj
+                .get("tags")
+                .and_then(Value::as_object)
+                .ok_or_else(|| JobError::new(ErrorCode::BadInput, "tags must be a JSON object"))?;
+
+            if tags_obj.is_empty() {
+                return Err(JobError::new(ErrorCode::BadInput, "tags must not be empty"));
+            }
+
+            let mut args = vec!["-q".to_string()];
+            for (key, val) in tags_obj {
+                if !ALLOWED_EDIT_TAGS.contains(&key.as_str()) {
+                    return Err(JobError::new(
+                        ErrorCode::BadInput,
+                        format!("tag not allowed for edit: {key}"),
+                    ));
+                }
+                let val_str = val.as_str().ok_or_else(|| {
+                    JobError::new(ErrorCode::BadInput, format!("tag {key} must be a string"))
+                })?;
+                args.push(format!("-{key}={val_str}"));
+            }
+
+            args.push("-o".to_string());
+            args.push(output_path.to_string_lossy().into_owned());
+            args.push(input_path.to_string_lossy().into_owned());
+
+            Ok(Plan {
+                program: "exiftool".to_string(),
+                args,
+                outputs: vec![output_path],
+                created_dirs: Vec::new(),
+                total_hint: None,
+            })
+        }
         _ => Err(JobError::new(
             ErrorCode::BadInput,
             format!("unsupported exiftool op: {op}"),
@@ -161,15 +207,7 @@ pub fn plan_exiftool(params: &Value) -> Result<Plan, JobError> {
     }
 }
 
-fn infer_op(state: &ParseState) -> ExifOp {
-    match state.stdout_lines.front().map(|s| s.trim_start()) {
-        Some(first) if first.starts_with('[') || first.starts_with('{') => ExifOp::Read,
-        _ if state.stdout_lines.is_empty() => ExifOp::Strip,
-        _ => ExifOp::Read,
-    }
-}
-
-/// Pure finish handler: checks exit code, returns `{}` for empty strip stdout, and parses JSON for reads.
+/// Pure finish handler: never guesses strip on failed or empty read output[cite: 8, 9].
 pub fn finish_exiftool(exit_code: i32, state: &ParseState) -> Result<Value, JobError> {
     let stderr_tail = state
         .stderr_tail
@@ -190,14 +228,15 @@ pub fn finish_exiftool(exit_code: i32, state: &ParseState) -> Result<Value, JobE
         });
     }
 
-    if infer_op(state) == ExifOp::Strip && state.stdout_lines.is_empty() {
+    if state.stdout_lines.is_empty() {
         return Ok(json!({}));
     }
 
-    if state.stdout_lines.is_empty() {
+    let first = state.stdout_lines.front().map(|s| s.trim_start()).unwrap_or("");
+    if !first.starts_with('[') && !first.starts_with('{') {
         return Err(JobError::new(
             ErrorCode::ToolFailed,
-            "exiftool read returned empty stdout",
+            "exiftool read returned non-JSON stdout",
         ));
     }
 
@@ -370,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn read_plan_exact_args() {
+    fn read_plan_exact_args_include_a_flag() {
         let m = ExifTool;
         let dir = test_dir();
         let src = dir.join("in.jpg");
@@ -383,28 +422,64 @@ mod tests {
         assert_eq!(plan.program, "exiftool");
         assert_eq!(
             plan.args,
-            vec!["-j", "-G1", "-struct", src.to_str().unwrap()]
+            vec!["-a", "-j", "-G1", "-struct", src.to_str().unwrap()]
         );
         assert!(plan.outputs.is_empty());
     }
 
     #[test]
-    fn finish_handles_empty_strip_and_rejects_empty_or_truncated_read() {
+    fn plan_validation_guards() {
+        let m = ExifTool;
+        let dir = test_dir();
+        let src = dir.join("in.jpg");
+        let dst = dir.join("out.jpg");
+        let png = dir.join("bad.png");
+        fs::write(&src, SAMPLE_JPEG).unwrap();
+        fs::write(&dst, b"exists").unwrap();
+        fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        assert_eq!(
+            m.plan(&json!({"op": "read", "input": "rel.jpg"})).unwrap_err().code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            m.plan(&json!({"op": "read", "input": dir.join("../in.jpg").to_string_lossy()}))
+                .unwrap_err()
+                .code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            m.plan(&json!({"op": "read", "input": png.to_string_lossy()})).unwrap_err().code,
+            ErrorCode::BadInput
+        );
+        assert_eq!(
+            m.plan(&json!({"op": "strip", "input": src.to_string_lossy(), "output": dst.to_string_lossy()}))
+                .unwrap_err()
+                .code,
+            ErrorCode::OutputExists
+        );
+    }
+
+    #[test]
+    fn finish_handles_empty_strip_and_rejects_failed_or_truncated() {
         let m = ExifTool;
         let empty = ParseState::default();
         assert_eq!(m.finish(0, &empty).unwrap(), json!({}));
+        assert_eq!(m.finish(1, &empty).unwrap_err().code, ErrorCode::ToolFailed);
+
+        let mut non_json = ParseState::default();
+        non_json.push_stdout("1 image files created");
+        assert_eq!(m.finish(0, &non_json).unwrap_err().code, ErrorCode::ToolFailed);
 
         let mut truncated = ParseState::default();
         truncated.push_stdout("[{\"SourceFile\": \"a.jpg\"");
-        let err = m.finish(0, &truncated).unwrap_err();
-        assert_eq!(err.code, ErrorCode::ToolFailed);
+        assert_eq!(m.finish(0, &truncated).unwrap_err().code, ErrorCode::ToolFailed);
 
         let mut capped = ParseState::default();
         for i in 0..MAX_STDOUT_LINES {
             capped.push_stdout(format!("line-{i}"));
         }
-        let err = m.finish(0, &capped).unwrap_err();
-        assert_eq!(err.code, ErrorCode::ToolFailed);
+        assert_eq!(m.finish(0, &capped).unwrap_err().code, ErrorCode::ToolFailed);
     }
 
     #[test]
@@ -427,9 +502,12 @@ mod tests {
             .plan(&json!({"op": "strip", "input": src.to_string_lossy(), "output": dst.to_string_lossy()}))
             .unwrap();
         let (code, state) = run_plan(&strip_plan);
-        let res = m.finish(code, &state).unwrap();
-        assert_eq!(res, json!({}));
+        assert_eq!(m.finish(code, &state).unwrap(), json!({}));
         assert_eq!(fs::read(&src).unwrap(), orig);
+
+        let clean_read = m.plan(&json!({"op": "read", "input": dst.to_string_lossy()})).unwrap();
+        let (code, state) = run_plan(&clean_read);
+        assert!(!m.finish(code, &state).unwrap().to_string().contains("GPSLatitude"));
     }
 
     #[test]
@@ -459,5 +537,82 @@ mod tests {
         let meta = m.finish(code, &state).unwrap().to_string();
         assert!(meta.contains("Rotate 90 CW") || meta.contains("\"Orientation\":6"));
         assert!(!meta.contains("GPSLatitude"));
+    }
+
+    #[test]
+    fn edit_rejects_filename_and_allows_empty_removal_arg() {
+        let m = ExifTool;
+        let dir = test_dir();
+        let src = dir.join("in.jpg");
+        let dst = dir.join("out.jpg");
+        fs::write(&src, SAMPLE_JPEG).unwrap();
+
+        let bad = m
+            .plan(&json!({
+                "op": "edit",
+                "input": src.to_string_lossy(),
+                "output": dst.to_string_lossy(),
+                "tags": { "FileName": "hacked.jpg" }
+            }))
+            .unwrap_err();
+        assert_eq!(bad.code, ErrorCode::BadInput);
+
+        let plan = m
+            .plan(&json!({
+                "op": "edit",
+                "input": src.to_string_lossy(),
+                "output": dst.to_string_lossy(),
+                "tags": { "Artist": "Ebrahim", "Copyright": "" }
+            }))
+            .unwrap();
+        assert!(plan.args.contains(&"-Artist=Ebrahim".to_string()));
+        assert!(plan.args.contains(&"-Copyright=".to_string()));
+        assert_eq!(plan.outputs, vec![dst]);
+    }
+
+    #[test]
+    fn edit_removes_one_tag_and_keeps_source_and_other_metadata() {
+        if !exiftool_available() {
+            return;
+        }
+        let m = ExifTool;
+        let dir = test_dir();
+        let src = make_gps_jpeg(&dir);
+        let orig = fs::read(&src).unwrap();
+
+        let seed_dst = dir.join("seeded.jpg");
+        let seed_plan = m
+            .plan(&json!({
+                "op": "edit",
+                "input": src.to_string_lossy(),
+                "output": seed_dst.to_string_lossy(),
+                "tags": { "Artist": "Seed", "Copyright": "2026" }
+            }))
+            .unwrap();
+        let (code, state) = run_plan(&seed_plan);
+        assert!(m.finish(code, &state).is_ok());
+
+        let edited_dst = dir.join("edited.jpg");
+        let edit_plan = m
+            .plan(&json!({
+                "op": "edit",
+                "input": seed_dst.to_string_lossy(),
+                "output": edited_dst.to_string_lossy(),
+                "tags": { "Artist": "Ebrahim", "Copyright": "" }
+            }))
+            .unwrap();
+        let (code, state) = run_plan(&edit_plan);
+        assert!(m.finish(code, &state).is_ok());
+
+        assert_eq!(fs::read(&src).unwrap(), orig, "source must remain unchanged");
+
+        let read_plan = m
+            .plan(&json!({ "op": "read", "input": edited_dst.to_string_lossy() }))
+            .unwrap();
+        let (code, state) = run_plan(&read_plan);
+        let meta = m.finish(code, &state).unwrap().to_string();
+        assert!(meta.contains("Ebrahim"));
+        assert!(meta.contains("GPSLatitude"));
+        assert!(!meta.contains("\"Copyright\":\"2026\""));
     }
 }
